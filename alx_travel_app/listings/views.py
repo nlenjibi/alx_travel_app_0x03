@@ -28,27 +28,30 @@ class BookingViewSet(viewsets.ModelViewSet):
 	queryset = Booking.objects.select_related('listing', 'payment').all().order_by('-created_at')
 	serializer_class = BookingSerializer
 
-	def create(self, request, *args, **kwargs):
-		serializer = self.get_serializer(data=request.data)
-		serializer.is_valid(raise_exception=True)
-		booking = serializer.save()
+	       def create(self, request, *args, **kwargs):
+		       serializer = self.get_serializer(data=request.data)
+		       serializer.is_valid(raise_exception=True)
+		       booking = serializer.save()
 
-		payment_data = None
-		payment_error = None
-		try:
-			payment = self._initiate_payment(booking)
-			payment_data = PaymentSerializer(payment).data
-		except PaymentGatewayError as exc:
-			payment_error = str(exc)
-			logger.warning("Booking %s created but payment initiation failed: %s", booking.id, exc)
+		       # Trigger Celery email task asynchronously
+		       send_payment_confirmation_email.delay(booking.id)
 
-		response_payload = BookingSerializer(booking).data
-		response_payload['payment'] = payment_data
-		if payment_error:
-			response_payload['payment_error'] = payment_error
+		       payment_data = None
+		       payment_error = None
+		       try:
+			       payment = self._initiate_payment(booking)
+			       payment_data = PaymentSerializer(payment).data
+		       except PaymentGatewayError as exc:
+			       payment_error = str(exc)
+			       logger.warning("Booking %s created but payment initiation failed: %s", booking.id, exc)
 
-		headers = self.get_success_headers(response_payload)
-		return Response(response_payload, status=status.HTTP_201_CREATED, headers=headers)
+		       response_payload = BookingSerializer(booking).data
+		       response_payload['payment'] = payment_data
+		       if payment_error:
+			       response_payload['payment_error'] = payment_error
+
+		       headers = self.get_success_headers(response_payload)
+		       return Response(response_payload, status=status.HTTP_201_CREATED, headers=headers)
 
 	@action(detail=True, methods=['post'], url_path='initiate-payment')
 	def initiate_payment(self, request, pk=None):
